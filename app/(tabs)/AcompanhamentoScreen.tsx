@@ -5,7 +5,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Print from 'expo-print';
 import { useFocusEffect } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { supabase } from '../../src/supabase';
 
@@ -40,9 +40,9 @@ const obterFeriadosNacionais = (ano: number) => {
 
   const formatar = (dts: Date) => `${String(dts.getDate()).padStart(2, '0')}/${String(dts.getMonth() + 1).padStart(2, '0')}`;
 
-  feriados.push(formatar(addDias(pascoa, -47))); 
-  feriados.push(formatar(addDias(pascoa, -2)));  
-  feriados.push(formatar(addDias(pascoa, 60)));  
+  feriados.push(formatar(addDias(pascoa, -47)));
+  feriados.push(formatar(addDias(pascoa, -2)));
+  feriados.push(formatar(addDias(pascoa, 60)));
 
   return feriados.map(dMes => `${ano}-${dMes.split('/')[1]}-${dMes.split('/')[0]}`);
 };
@@ -102,14 +102,14 @@ const buscarDiariosDoDia = async (dataBD: string) => {
 };
 
 export default function AcompanhamentoScreen() {
-  const [fiscalSelecionado, setFiscalSelecionado] = useState('TODOS'); 
+  const [fiscalSelecionado, setFiscalSelecionado] = useState('TODOS');
   const [listaFiscais, setListaFiscais] = useState<{id: string, nome: string}[]>([]);
   const [dataSelecionada, setDataSelecionada] = useState('');
   const [registros, setRegistros] = useState<any[]>([]);
   const [carregando, setCarregando] = useState(false);
-  
+
   // 🟢 ESTADOS DO PERFIL
-  const [perfilUsuario, setPerfilUsuario] = useState('ADMIN'); 
+  const [perfilUsuario, setPerfilUsuario] = useState('ADMIN');
   const [nomeUsuarioLogado, setNomeUsuarioLogado] = useState('');
   const [idUsuarioLogado, setIdUsuarioLogado] = useState('');
   const [carregandoPerfil, setCarregandoPerfil] = useState(true);
@@ -122,7 +122,7 @@ export default function AcompanhamentoScreen() {
   const [totalValor, setTotalValor] = useState(0);
   const [totalFaltas, setTotalFaltas] = useState(0);
   const [totalAtestados, setTotalAtestados] = useState(0);
-  const [equipeTamanho, setEquipeTamanho] = useState(0); 
+  const [equipeTamanho, setEquipeTamanho] = useState(0);
 
   // Listas de Nomes
   const [nomesFaltas, setNomesFaltas] = useState<string[]>([]);
@@ -131,6 +131,9 @@ export default function AcompanhamentoScreen() {
   // Resumo Hierárquico
   const [resumoHierarquico, setResumoHierarquico] = useState<any>({});
   const [mostrarResumoServicos, setMostrarResumoServicos] = useState(false);
+
+  // 🟢 CONTROLE DE REQUISIÇÃO (Impede que busca antiga sobrescreva a equipe atual)
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     const inicializar = async () => {
@@ -143,7 +146,7 @@ export default function AcompanhamentoScreen() {
     const mes = String(hoje.getMonth() + 1).padStart(2, '0');
     const ano = hoje.getFullYear();
     setDataSelecionada(`${dia}/${mes}/${ano}`);
-    
+
     inicializar();
   }, []);
 
@@ -157,8 +160,8 @@ export default function AcompanhamentoScreen() {
   );
 
   const aplicarMascaraData = (texto: string) => {
-    let valorSujo = texto.replace(/\D/g, ''); 
-    if (valorSujo.length > 8) valorSujo = valorSujo.substring(0, 8); 
+    let valorSujo = texto.replace(/\D/g, '');
+    if (valorSujo.length > 8) valorSujo = valorSujo.substring(0, 8);
 
     if (valorSujo.length > 4) {
       valorSujo = valorSujo.replace(/^(\d{2})(\d{2})(\d+)/, '$1/$2/$3');
@@ -172,13 +175,13 @@ export default function AcompanhamentoScreen() {
   const carregarPerfilUsuario = async () => {
     setCarregandoPerfil(true);
     const { data: { user } } = await supabase.auth.getUser();
-    
+
     if (user) {
       setIdUsuarioLogado(user.id);
       const { data: usuarioData } = await supabase
-        .from('perfis') 
+        .from('perfis')
         .select('cargo, nome')
-        .eq('id', user.id) 
+        .eq('id', user.id)
         .maybeSingle();
 
       if (usuarioData) {
@@ -246,11 +249,11 @@ export default function AcompanhamentoScreen() {
   const verificarSeAusencia = (servicoNome: string) => {
     if (!servicoNome) return false;
     const s = servicoNome.toUpperCase();
-    return s.includes('ATESTADO') || 
-           s.includes('ABONO') || 
-           s.includes('ABONADO') || 
-           s.includes('DECLARAÇÃO') || 
-           s.includes('AFASTAMENTO') || 
+    return s.includes('ATESTADO') ||
+           s.includes('ABONO') ||
+           s.includes('ABONADO') ||
+           s.includes('DECLARAÇÃO') ||
+           s.includes('AFASTAMENTO') ||
            s.includes('LICENÇA');
   };
 
@@ -270,6 +273,7 @@ export default function AcompanhamentoScreen() {
     const dataBD = converterDataParaBanco(dataSelecionada);
     if (!dataBD) return;
 
+    const reqAtual = ++reqIdRef.current;
     setCarregando(true);
     try {
       let valorAtestadoNum = 0;
@@ -302,21 +306,38 @@ export default function AcompanhamentoScreen() {
         buscarDiariosDoDia(dataBD)
       ]);
 
-      // Mapa rápido para saber a equipe ATUAL de qualquer colaborador pelo nome
+      if (reqAtual !== reqIdRef.current) return;
+
+      // 🟢 DEDUPLICAÇÃO POR NOME (Impede cadastro antigo duplicado de puxar equipe velha)
       const mapaColabPorNome = new Map<string, any>();
       (todosColabs || []).forEach((c: any) => {
         const chave = normalizarChaveNome(c.nome);
-        if (chave) mapaColabPorNome.set(chave, c);
+        if (!chave) return;
+        const existente = mapaColabPorNome.get(chave);
+        if (!existente) {
+          mapaColabPorNome.set(chave, c);
+        } else {
+          const existenteDemitido = !!existente.data_demissao;
+          const atualDemitido = !!c.data_demissao;
+          if (existenteDemitido && !atualDemitido) {
+            mapaColabPorNome.set(chave, c);
+          } else if (existenteDemitido === atualDemitido && Number(c.id) > Number(existente.id)) {
+            mapaColabPorNome.set(chave, c);
+          }
+        }
       });
 
-      // 🟢 REGRA UNIFICADA: Sempre respeita a equipe atual (fiscal_id) do colaborador
+      const colabsUnicos = Array.from(mapaColabPorNome.values());
+
+      // 🟢 REGRA ESTRITA: Se o colaborador existe no cadastro, vale EXCLUSIVAMENTE o fiscal_id atual dele.
+      // (Se foi transferido para outra equipe ou removido com fiscal_id = null, NÃO aparece mais na equipe antiga)
       const pertenceAoFiscalSelecionado = (reg: any) => {
         if (fiscalIdQuery === 'TODOS') return true;
         const nomeNorm = normalizarChaveNome(reg.colaborador);
         const colabAtual = mapaColabPorNome.get(nomeNorm);
 
-        if (colabAtual && colabAtual.fiscal_id) {
-          return String(colabAtual.fiscal_id) === String(fiscalIdQuery);
+        if (colabAtual) {
+          return Boolean(colabAtual.fiscal_id) && String(colabAtual.fiscal_id) === String(fiscalIdQuery);
         }
         return normalizarChaveNome(reg.fiscal_nome) === normalizarChaveNome(fiscalNomeQuery);
       };
@@ -339,6 +360,8 @@ export default function AcompanhamentoScreen() {
       // 🟢 1.0. BUSCA FÉRIAS VIGENTES NA DATA (TABELA FERIAS)
       try {
         const { data: feriasData, error: errFerias } = await supabase.from('ferias').select('*');
+        if (reqAtual !== reqIdRef.current) return;
+
         if (!errFerias && feriasData && feriasData.length > 0) {
           feriasData.forEach((f: any) => {
             const statusF = String(f.status || f.situacao || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
@@ -391,7 +414,10 @@ export default function AcompanhamentoScreen() {
           .select('*')
           .gte('data', `${dataBuscaAntigaBD} 00:00:00`)
           .lt('data', `${dataBD} 00:00:00`)
-          .or('servico.ilike.%ATESTADO%,servico.ilike.%ABONO%,servico.ilike.%ABONADO%,servico.ilike.%DECLARAÇÃO%,servico.ilike.%AFASTAMENTO%,servico.ilike.%LICENÇA%,servico.ilike.%DEMITID%,servico.ilike.%DEMISS%,servico.ilike.%DESLIGAD%,servico.ilike.%FERIA%,servico.ilike.%FÉRIA%');
+          .or('servico.ilike.%ATESTADO%,servico.ilike.%ABONO%,servico.ilike.%ABONADO%,servico.ilike.%DECLARAÇÃO%,servico.ilike.%AFASTAMENTO%,servico.ilike.%LICENÇA%,servico.ilike.%DEMITID%,servico.ilike.%DEMISS%,servico.ilike.%DESLIGAD%,servico.ilike.%FERIA%,servico.ilike.%FÉRIA%')
+          .limit(5000);
+
+        if (reqAtual !== reqIdRef.current) return;
 
         if (ausenciasData && ausenciasData.length > 0) {
           ausenciasData.forEach((r: any) => {
@@ -447,14 +473,12 @@ export default function AcompanhamentoScreen() {
         console.warn('Aviso: Falha ao buscar ausências antigas:', errAusencia);
       }
 
-      // 2. MONTA A EQUIPE ATUAL VINCULADA (FILTRANDO EQUIPE, DEMITIDOS, INATIVOS E FÉRIAS)
-      const equipeData = (todosColabs || []).filter((e: any) => {
+      if (reqAtual !== reqIdRef.current) return;
+
+      // 2. MONTA A EQUIPE ATUAL VINCULADA (FILTRANDO ESTRITAMENTE POR fiscal_id, DEMITIDOS, INATIVOS E FÉRIAS)
+      const equipeData = colabsUnicos.filter((e: any) => {
         if (fiscalIdQuery !== 'TODOS') {
-          if (e.fiscal_id) {
-            if (String(e.fiscal_id) !== String(fiscalIdQuery)) return false;
-          } else {
-            if (normalizarChaveNome(e.fiscal_vinculado) !== normalizarChaveNome(fiscalNomeQuery)) return false;
-          }
+          if (!e.fiscal_id || String(e.fiscal_id) !== String(fiscalIdQuery)) return false;
         }
 
         const nomeColabNorm = normalizarChaveNome(e.nome);
@@ -546,7 +570,7 @@ export default function AcompanhamentoScreen() {
       if (data && data.length > 0) {
         const registrosAgrupados = data.reduce((acc: any, item: any) => {
           const isAtestado = String(item.servico || '').toUpperCase().includes('ATESTADO');
-          
+
           let vUnit = Number(item.valor_unitario) || 0;
           let vTot = Number(item.valor_total) || 0;
           let qtd = Number(item.quantidade) || 0;
@@ -554,11 +578,11 @@ export default function AcompanhamentoScreen() {
           if (isAtestado && diaMesNum <= 15) {
             vUnit = valorAtestadoNum;
             vTot = valorAtestadoNum;
-            if (qtd === 0) qtd = 1; 
+            if (qtd === 0) qtd = 1;
           }
 
           const chave = `${item.colaborador}_${item.servico}_${item.fazenda}_${item.quadra}_${vUnit}`;
-          
+
           if (!acc[chave]) {
             acc[chave] = {
               ...item,
@@ -587,7 +611,7 @@ export default function AcompanhamentoScreen() {
 
         dadosUnificados.sort((a: any, b: any) => String(a.colaborador || '').localeCompare(String(b.colaborador || '')));
         setRegistros(dadosUnificados);
-        
+
         const sumQtd = dadosUnificados.reduce((acc, item: any) => acc + (Number(item.quantidade) || 0), 0);
         const sumValor = dadosUnificados.reduce((acc, item: any) => acc + (Number(item.valor_total) || 0), 0);
         setTotalQtd(sumQtd);
@@ -624,10 +648,14 @@ export default function AcompanhamentoScreen() {
         setResumoHierarquico({});
       }
     } catch (err: any) {
-      Alert.alert('Erro', 'Não foi possível carregar os dados do dia.');
-      console.log(err);
+      if (reqAtual === reqIdRef.current) {
+        Alert.alert('Erro', 'Não foi possível carregar os dados do dia.');
+        console.log(err);
+      }
     } finally {
-      setCarregando(false);
+      if (reqAtual === reqIdRef.current) {
+        setCarregando(false);
+      }
     }
   };
 
@@ -636,7 +664,7 @@ export default function AcompanhamentoScreen() {
     try {
       const asset = Asset.fromModule(require('../../assets/images/logo.png'));
       await asset.downloadAsync();
-      
+
       if (Platform.OS === 'web') {
         base64Logo = asset.uri;
       } else {
@@ -700,7 +728,7 @@ export default function AcompanhamentoScreen() {
       registros.forEach((item: any) => {
         const valorUni = item.valor_unitario ? Number(item.valor_unitario).toFixed(4).replace('.', ',') : '0,00';
         const valorTot = item.valor_total ? Number(item.valor_total).toFixed(2).replace('.', ',') : '0,00';
-        
+
         linhasTabela += `<tr><td style="text-align: left; font-weight: bold;">${item.colaborador}</td><td style="text-align: left;">${item.fazenda || '-'}</td><td style="text-align: left;">${item.servico || '-'}</td><td>${item.quadra || '-'}</td><td>${item.ramal || '-'}</td><td><strong>${item.quantidade || '0'}</strong></td><td>R$ ${valorUni}</td><td style="color: #27AE60;"><strong>R$ ${valorTot}</strong></td></tr>`;
       });
 
@@ -751,7 +779,7 @@ export default function AcompanhamentoScreen() {
             <div class="nomes-container">
               <h3 style="color: #E74C3C;">Colaboradores Faltantes:</h3>
               <p>${nomesFaltas.length > 0 ? nomesFaltas.join(', ') : 'Nenhuma falta registrada.'}</p>
-              
+
               <h3 style="color: #E67E22;">Atestados / Abonos:</h3>
               <p style="margin-bottom: 0;">${nomesAtestados.length > 0 ? nomesAtestados.join(', ') : 'Nenhum atestado registrado.'}</p>
             </div>
@@ -794,14 +822,14 @@ export default function AcompanhamentoScreen() {
       let htmlHierarquia = '';
       Object.keys(resumoHierarquico).sort().forEach(servico => {
          htmlHierarquia += `<div style="background-color: #2C3E50; color: #FFF; padding: 8px; font-weight: bold; margin-top: 15px; border-radius: 4px;">🛠️ SERVIÇO: ${servico} <span style="float:right; color:#F1C40F;">${resumoHierarquico[servico].total.toLocaleString('pt-BR')} un</span></div>`;
-         
+
          Object.keys(resumoHierarquico[servico].fazendas).sort().forEach(faz => {
              htmlHierarquia += `<div style="margin-left: 10px; border-left: 3px solid #27AE60; padding-left: 10px; margin-top: 10px;">`;
              htmlHierarquia += `<div style="font-weight: bold; font-size: 13px; color: #34495E; margin-bottom: 5px;">📍 FAZENDA ${faz} <span style="float:right; color:#27AE60">${resumoHierarquico[servico].fazendas[faz].total.toLocaleString('pt-BR')} un</span></div>`;
-             
+
              Object.keys(resumoHierarquico[servico].fazendas[faz].quadras).sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).forEach(qdr => {
                  htmlHierarquia += `<div style="background-color: #ECF0F1; padding: 5px; font-weight: bold; font-size: 11px;">↳ QUADRA ${qdr} <span style="float:right">${resumoHierarquico[servico].fazendas[faz].quadras[qdr].total.toLocaleString('pt-BR')} un</span></div>`;
-                 
+
                  htmlHierarquia += `<table style="width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 10px;">`;
                  Object.keys(resumoHierarquico[servico].fazendas[faz].quadras[qdr].ramais).sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).forEach(rm => {
                     htmlHierarquia += `<tr><td style="width: 70%; padding-left: 20px; border-bottom: 1px solid #EAEDED; padding-top: 4px; padding-bottom: 4px;">• Ramal ${rm}</td><td style="width: 30%; text-align: right; border-bottom: 1px solid #EAEDED; font-weight: bold;">${resumoHierarquico[servico].fazendas[faz].quadras[qdr].ramais[rm].toLocaleString('pt-BR')} un</td></tr>`;
@@ -850,22 +878,36 @@ export default function AcompanhamentoScreen() {
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.title}>Produção do Dia 📊</Text>
-        <Text style={styles.subtitle}>Acompanhamento em tempo real</Text>
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.title}>Produção do Dia 📊</Text>
+            <Text style={styles.subtitle}>Acompanhamento em tempo real</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.btnAtualizarHeader}
+            onPress={() => {
+              carregarFiscais();
+              buscarProducaoDoDia();
+            }}
+            disabled={carregando}
+          >
+            <Text style={styles.btnAtualizarHeaderText}>🔄 Atualizar</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
-        
+
         <View style={styles.cardFiltros}>
           <View style={styles.row}>
             <View style={[styles.col, { flex: 0.4 }]}>
               <Text style={styles.label}>Data:</Text>
-              <TextInput 
-                style={styles.input} 
-                value={dataSelecionada} 
-                onChangeText={aplicarMascaraData} 
-                placeholder="DD/MM/AAAA" 
-                keyboardType="numeric" 
+              <TextInput
+                style={styles.input}
+                value={dataSelecionada}
+                onChangeText={aplicarMascaraData}
+                placeholder="DD/MM/AAAA"
+                keyboardType="numeric"
                 maxLength={10}
               />
             </View>
@@ -881,9 +923,9 @@ export default function AcompanhamentoScreen() {
                 </View>
               ) : (
                 <View style={styles.pickerContainer}>
-                  <Picker 
-                    selectedValue={fiscalSelecionado} 
-                    onValueChange={setFiscalSelecionado} 
+                  <Picker
+                    selectedValue={fiscalSelecionado}
+                    onValueChange={setFiscalSelecionado}
                     style={styles.picker}
                   >
                     <Picker.Item label="Todas Equipes" value="TODOS" />
@@ -926,8 +968,8 @@ export default function AcompanhamentoScreen() {
 
           {Object.keys(resumoHierarquico).length > 0 && (
             <>
-              <TouchableOpacity 
-                onPress={() => setMostrarResumoServicos(!mostrarResumoServicos)} 
+              <TouchableOpacity
+                onPress={() => setMostrarResumoServicos(!mostrarResumoServicos)}
                 style={styles.btnToggleResumo}
               >
                 <Text style={styles.txtToggleResumo}>
@@ -944,14 +986,14 @@ export default function AcompanhamentoScreen() {
                           <Text style={styles.txtServicoTitulo}>{servico}</Text>
                           <Text style={styles.txtServicoTotal}>{resumoHierarquico[servico].total} un</Text>
                         </View>
-                        
+
                         {Object.keys(resumoHierarquico[servico].fazendas).sort().map((fazenda) => (
                           <View key={fazenda} style={styles.blocoFazenda}>
                             <View style={styles.linhaFazenda}>
                               <Text style={styles.txtFazendaTitulo}>📍 Fazenda {fazenda}</Text>
                               <Text style={styles.txtFazendaTotal}>{resumoHierarquico[servico].fazendas[fazenda].total} un</Text>
                             </View>
-                            
+
                             {Object.keys(resumoHierarquico[servico].fazendas[fazenda].quadras)
                               .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
                               .map((quadra) => (
@@ -982,9 +1024,9 @@ export default function AcompanhamentoScreen() {
                     <Text style={styles.txtValorTotalGeralResumo}>{totalQtd} un</Text>
                   </View>
 
-                  <TouchableOpacity 
-                    style={[styles.btnPdfDetalhes, gerandoPdfResumo ? styles.btnPdfDisabled : null]} 
-                    onPress={gerarPDFResumoDetalhado} 
+                  <TouchableOpacity
+                    style={[styles.btnPdfDetalhes, gerandoPdfResumo ? styles.btnPdfDisabled : null]}
+                    onPress={gerarPDFResumoDetalhado}
                     disabled={gerandoPdfResumo}
                   >
                     {gerandoPdfResumo ? <ActivityIndicator color="#FFF" size="small" /> : <Text style={styles.btnPdfText}>🖨️ Exportar PDF em Resumo (Hierárquico)</Text>}
@@ -995,9 +1037,9 @@ export default function AcompanhamentoScreen() {
             </>
           )}
 
-          <TouchableOpacity 
-            style={[styles.btnPdf, gerandoPdf || registros.length === 0 ? styles.btnPdfDisabled : null]} 
-            onPress={gerarPDFPrincipal} 
+          <TouchableOpacity
+            style={[styles.btnPdf, gerandoPdf || registros.length === 0 ? styles.btnPdfDisabled : null]}
+            onPress={gerarPDFPrincipal}
             disabled={gerandoPdf || registros.length === 0}
           >
             {gerandoPdf ? (
@@ -1016,7 +1058,7 @@ export default function AcompanhamentoScreen() {
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={true} style={{ flexGrow: 0 }}>
               <View style={{ minWidth: '100%' }}>
-                
+
                 <View style={styles.tableHeader}>
                   <Text style={[styles.th, { width: 140 }]}>Funcionário</Text>
                   <Text style={[styles.th, { width: 140 }]}>Fazenda</Text>
@@ -1069,18 +1111,21 @@ export default function AcompanhamentoScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F7FA' },
   header: { padding: 20, paddingTop: 30, backgroundColor: '#FFF', elevation: 2, borderBottomWidth: 1, borderBottomColor: '#E0E6ED' },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  btnAtualizarHeader: { backgroundColor: '#2980B9', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
+  btnAtualizarHeaderText: { color: '#FFF', fontSize: 12, fontWeight: 'bold' },
   title: { fontSize: 24, fontWeight: 'bold', color: '#2C3E50' },
   subtitle: { fontSize: 14, color: '#7F8C8D', marginTop: 2 },
-  
+
   cardFiltros: { backgroundColor: '#FFFFFF', padding: 15, margin: 15, borderRadius: 12, elevation: 3 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap' },
   col: { flex: 1, minWidth: 150, marginHorizontal: 5, marginBottom: 10 },
   label: { fontSize: 12, fontWeight: '700', color: '#34495E', marginBottom: 5 },
   input: { borderWidth: 1, borderColor: '#E0E6ED', borderRadius: 8, padding: 10, fontSize: 14, backgroundColor: '#F8FAFC', color: '#2C3E50' },
-  
+
   pickerContainer: { borderWidth: 1, borderColor: '#E0E6ED', borderRadius: 8, backgroundColor: '#F8FAFC', height: 42, justifyContent: 'center' },
   picker: { height: 80, width: '100%', borderWidth: 0, backgroundColor: 'transparent' },
-  
+
   resumoContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 5, paddingTop: 15, borderTopWidth: 1, borderTopColor: '#ECF0F1' },
   resumoBox: { width: '24%', alignItems: 'center', marginBottom: 15 },
   resumoTitulo: { fontSize: 10, color: '#7F8C8D', fontWeight: '600', textTransform: 'uppercase', marginBottom: 5 },
@@ -1088,24 +1133,24 @@ const styles = StyleSheet.create({
   resumoValorVerde: { fontSize: 22, fontWeight: 'bold', color: '#27AE60', marginTop: 4 },
   resumoValorVermelho: { fontSize: 22, fontWeight: 'bold', color: '#E74C3C', marginTop: 4 },
   resumoValorLaranja: { fontSize: 22, fontWeight: 'bold', color: '#E67E22', marginTop: 4 },
-  
+
   textoNomesVermelho: { fontSize: 9, color: '#E74C3C', textAlign: 'center', marginTop: 4, fontStyle: 'italic', fontWeight: 'bold' },
   textoNomesLaranja: { fontSize: 9, color: '#E67E22', textAlign: 'center', marginTop: 4, fontStyle: 'italic', fontWeight: 'bold' },
 
   btnToggleResumo: { marginTop: 5, padding: 10, backgroundColor: '#EBF5FB', borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: '#AED6F1' },
   txtToggleResumo: { color: '#2980B9', fontWeight: 'bold', fontSize: 13 },
   containerResumoDetalhado: { marginTop: 10, backgroundColor: '#FFF', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#BDC3C7' },
-  
+
   blocoServico: { marginBottom: 15, borderBottomWidth: 1, borderBottomColor: '#ECF0F1', paddingBottom: 10 },
   linhaServico: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#2C3E50', padding: 8, borderRadius: 5 },
   txtServicoTitulo: { fontSize: 14, fontWeight: 'bold', color: '#FFF' },
   txtServicoTotal: { fontSize: 14, fontWeight: 'bold', color: '#F1C40F' },
-  
+
   blocoFazenda: { marginTop: 8, paddingLeft: 10 },
   linhaFazenda: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#F4F6F6', padding: 6, borderRadius: 4, borderLeftWidth: 3, borderLeftColor: '#27AE60' },
   txtFazendaTitulo: { fontSize: 13, fontWeight: 'bold', color: '#34495E' },
   txtFazendaTotal: { fontSize: 13, fontWeight: 'bold', color: '#27AE60' },
-  
+
   blocoQuadra: { paddingBottom: 4 },
   linhaQuadra: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4, paddingLeft: 20 },
   txtQuadraTitulo: { fontSize: 12, fontWeight: 'bold', color: '#34495E' },
@@ -1126,10 +1171,10 @@ const styles = StyleSheet.create({
 
   tabelaContainer: { backgroundColor: '#FFF', marginHorizontal: 15, marginBottom: 30, borderRadius: 12, elevation: 3, overflow: 'hidden' },
   emptyState: { textAlign: 'center', marginVertical: 40, color: '#95A5A6', fontSize: 15, fontStyle: 'italic' },
-  
+
   tableHeader: { flexDirection: 'row', backgroundColor: '#2C3E50', paddingVertical: 12, borderTopLeftRadius: 12, borderTopRightRadius: 12 },
   th: { color: '#FFF', fontSize: 13, fontWeight: 'bold', paddingHorizontal: 10 },
-  
+
   tableRow: { flexDirection: 'row', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#ECF0F1' },
   rowEven: { backgroundColor: '#FDFEFE' },
   rowOdd: { backgroundColor: '#F4F6F6' },
